@@ -51,6 +51,8 @@ public class AutoWystaw implements ClientModInitializer {
     private boolean priceScan = true;
     private int minPrice = 100;
     private int lastMinutes = 10;
+    private String itemName = "";   // wystawiany przedmiot, puste = to, co w ręce
+    private Item lastItem;
     private int listedCount = 0;      // ile razy wysłano /wystaw
     private long listedValue = 0;     // suma cen z tych wystawień
     private boolean statsTab = false;
@@ -113,9 +115,10 @@ public class AutoWystaw implements ClientModInitializer {
                     scanMinutes = 0;
                     step = 0;
                     ctx.getSource().sendFeedback(say("wyłączony"));
+                    ctx.getSource().sendFeedback(say(summary()));
                     return 1;
                 }))
-                .then(argument("sekundy", IntegerArgumentType.integer(30, 86400))
+                .then(argument("sekundy", IntegerArgumentType.integer(5, 86400))
                     .then(argument("liczba", IntegerArgumentType.integer(1))
                         .then(argument("cena", IntegerArgumentType.integer(1)).executes(ctx -> {
                             start(IntegerArgumentType.getInteger(ctx, "sekundy"),
@@ -149,6 +152,34 @@ public class AutoWystaw implements ClientModInitializer {
         return Text.literal("§6§l[AutoWystaw] §r" + text);
     }
 
+    // Pasuje nazwa z gry albo angielskie id (np. anvil)
+    private boolean matches(ItemStack stack) {
+        String wanted = itemName.toLowerCase().replace(' ', '_');
+        if (wanted.equals("kowadło") || wanted.equals("kowadlo")) wanted = "anvil";
+        return Registries.ITEM.getId(stack.getItem()).getPath().equals(wanted)
+            || stack.getName().getString().equalsIgnoreCase(itemName);
+    }
+
+    // Przekłada kolejny stos z ekwipunku na wybrany slot
+    private boolean refill(MinecraftClient client) {
+        if (itemName.isEmpty() && lastItem == null) return false;
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = client.player.getInventory().getStack(i);
+            if (stack.isEmpty() || stack.getCount() < amount) continue;
+            if (itemName.isEmpty() ? stack.getItem() != lastItem : !matches(stack)) continue;
+            int slotId = i < 9 ? 36 + i : i;
+            client.interactionManager.clickSlot(client.player.playerScreenHandler.syncId,
+                slotId, client.player.getInventory().selectedSlot, SlotActionType.SWAP, client.player);
+            return true;
+        }
+        return false;
+    }
+
+    private String summary() {
+        return "§eOd uruchomienia gry: wystawień " + listedCount + ", na sumę $" + listedValue
+            + " (to nie jest zarobek)";
+    }
+
     // Pogrubiona linijka w losowym kolorze
     private void line(FabricClientCommandSource source, String text) {
         source.sendFeedback(Text.literal(text)
@@ -174,6 +205,7 @@ public class AutoWystaw implements ClientModInitializer {
         price = p;
         timer = 60;   // pierwsze wystawienie po 3 sekundach
         active = true;
+        lastItem = null;
     }
 
     private void tick(MinecraftClient client) {
@@ -196,11 +228,22 @@ public class AutoWystaw implements ClientModInitializer {
             return;
         }
         timer = seconds * 20;
-        if (client.player.getMainHandStack().isEmpty()) {
-            active = false;
-            client.player.sendMessage(say("pusta ręka, wyłączam"), false);
+        ItemStack hand = client.player.getMainHandStack();
+        boolean ready = !hand.isEmpty() && hand.getCount() >= amount
+            && (itemName.isEmpty() || matches(hand));
+        if (!ready) {
+            if (client.currentScreen != null) {
+                timer = 100;
+                client.player.sendMessage(say("§eZamknij menu, żebym mógł przełożyć przedmiot"), false);
+            } else if (refill(client)) {
+                timer = 20;   // wystaw za sekundę
+            } else {
+                active = false;
+                client.player.sendMessage(say("§cNie mam już tego przedmiotu, wyłączam. " + summary()), false);
+            }
             return;
         }
+        lastItem = hand.getItem();
         if (!priceScan) {
             client.player.sendMessage(say("§7Wysyłam /wystaw " + amount + " " + price), false);
             client.player.networkHandler.sendChatCommand("wystaw " + amount + " " + price);
@@ -383,7 +426,7 @@ public class AutoWystaw implements ClientModInitializer {
     }
 
     private class Gui extends Screen {
-        private TextFieldWidget secondsField, amountField, priceField, minField, minutesField, searchField;
+        private TextFieldWidget secondsField, amountField, priceField, minField, minutesField, searchField, itemField;
         private String error = "";
         private int x, y;
 
@@ -416,6 +459,11 @@ public class AutoWystaw implements ClientModInitializer {
             searchField.setText(search);
             addDrawableChild(searchField);
 
+            itemField = new TextFieldWidget(textRenderer, x + 90, y + 135, 240, 18, Text.empty());
+            itemField.setMaxLength(40);
+            itemField.setText(itemName);
+            addDrawableChild(itemField);
+
             addDrawableChild(ButtonWidget.builder(priceLabel(), b -> {
                 priceScan = !priceScan;
                 b.setMessage(priceLabel());
@@ -447,6 +495,7 @@ public class AutoWystaw implements ClientModInitializer {
                 scanMinutes = 0;
                 step = 0;
                 priceStep = 0;
+                client.player.sendMessage(say(summary()), false);
                 clearAndInit();
             });
             button("Zapisz", 2, () -> save());
@@ -469,7 +518,7 @@ public class AutoWystaw implements ClientModInitializer {
             int p = number(priceField);
             int m = number(minField);
             int min = number(minutesField);
-            if (s < 30 || s > 86400) error = "Czas: od 30 do 86400 sekund";
+            if (s < 5 || s > 86400) error = "Czas: od 5 do 86400 sekund";
             else if (a < 1 || p < 1 || m < 1) error = "Liczba i ceny muszą być większe od 0";
             else if (min < 1 || min > 1400) error = "Minuty: od 1 do 1400";
             else {
@@ -484,6 +533,7 @@ public class AutoWystaw implements ClientModInitializer {
                     scanTimer = min * 1200;
                 }
                 search = searchField.getText().trim();
+                itemName = itemField.getText().trim();
                 error = "";
                 return true;
             }
@@ -534,10 +584,14 @@ public class AutoWystaw implements ClientModInitializer {
             label(context, "Cena:", x + 8, y + 74);
             label(context, "Cena min.:", x + 8, y + 96);
             label(context, "Minuty:", x + 175, y + 74);
-            center(context, active ? "Wystawianie WŁĄCZONE" : "Wystawianie WYŁĄCZONE",
-                y + 140, active ? c[3] : c[4]);
-            center(context, error, y + 156, c[4]);
             label(context, "/rynek", x + 8, y + 118);
+            label(context, "Przedmiot:", x + 8, y + 140);
+            if (error.isEmpty()) {
+                center(context, active ? "Wystawianie WŁĄCZONE" : "Wystawianie WYŁĄCZONE",
+                    y + 158, active ? c[3] : c[4]);
+            } else {
+                center(context, error, y + 158, c[4]);
+            }
         }
 
         // Pogrubiony tekst bez cienia, czytelny w każdym motywie
