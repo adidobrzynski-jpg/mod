@@ -22,8 +22,10 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.Style;
 import net.minecraft.text.Text;
+import net.minecraft.util.Formatting;
 
 import java.util.Optional;
+import java.util.Random;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -39,22 +41,26 @@ public class AutoWystaw implements ClientModInitializer {
     // Skan rynku
     private static final Pattern EXPIRES =
         Pattern.compile("nie za\\s*(?:(\\d+)h)?\\s*(?:(\\d+)m)?\\s*(?:(\\d+)s)?");
-    private String marketCommand = "rynek";
+    private final String marketCommand = "rynek";
     private int scanMinutes = 0;   // 0 = skan wyłączony
     private int scanTimer, step, stepWait, timeout;
 
     // Skan ceny przed wystawieniem
     private static final Pattern COST =
         Pattern.compile("Koszt\\s*\\$\\s*([0-9][0-9.,]*)\\s*([kKmM]?)");
-    private boolean priceScan = false;
+    private boolean priceScan = true;
     private int minPrice = 100;
     private int lastMinutes = 10;
+    private int listedCount = 0;      // ile razy wysłano /wystaw
+    private long listedValue = 0;     // suma cen z tych wystawień
+    private boolean statsTab = false;
+    private String search = "";   // puste = nazwa przedmiotu z ręki
 
     // Motywy: nazwa, tło, ramka i tytuł, tekst, włączone, wyłączone
     private static final String[] THEME_NAMES = {"Ciemny", "Jasny", "Fioletowy"};
     private static final int[][] THEMES = {
         {0xF0101018, 0xFF55FF55, 0xFFFFFFFF, 0xFF55FF55, 0xFFFF5555},
-        {0xF0F2F2F2, 0xFF3366CC, 0xFF202020, 0xFF107A10, 0xFFB00020},
+        {0xF0F2F2F2, 0xFF1A4DB3, 0xFF202020, 0xFF107A10, 0xFFB00020},
         {0xF02A0E45, 0xFFC77DFF, 0xFFF1E0FF, 0xFF7CFF9B, 0xFFFF7A9C}
     };
     private int theme = 0;
@@ -69,11 +75,11 @@ public class AutoWystaw implements ClientModInitializer {
                 .then(literal("pomoc").executes(ctx -> help(ctx.getSource())))
                 .then(literal("start").executes(ctx -> {
                     start(seconds, amount, price);
-                    ctx.getSource().sendFeedback(Text.literal("§aAutoWystaw: włączony. " + info()));
+                    ctx.getSource().sendFeedback(say("§awłączony. " + info()));
                     return 1;
                 }))
                 .then(literal("status").executes(ctx -> {
-                    ctx.getSource().sendFeedback(Text.literal(
+                    ctx.getSource().sendFeedback(say(
                         (active ? "§aWłączony. " : "§cWyłączony. ") + info()));
                     return 1;
                 }))
@@ -85,34 +91,28 @@ public class AutoWystaw implements ClientModInitializer {
                     .then(literal("stop").executes(ctx -> {
                         scanMinutes = 0;
                         step = 0;
-                        ctx.getSource().sendFeedback(Text.literal("§cSkan rynku wyłączony"));
+                        ctx.getSource().sendFeedback(say("§cSkan rynku wyłączony"));
                         return 1;
                     }))
                     .then(argument("minuty", IntegerArgumentType.integer(1, 1400)).executes(ctx -> {
                         scanMinutes = IntegerArgumentType.getInteger(ctx, "minuty");
                         lastMinutes = scanMinutes;
                         scanTimer = scanMinutes * 1200;
-                        ctx.getSource().sendFeedback(Text.literal(
+                        ctx.getSource().sendFeedback(say(
                             "§aSkan co " + scanMinutes + " min, zdejmuje oferty starsze niż tyle"));
                         return 1;
                     })))
                 .then(literal("min")
                     .then(argument("cena", IntegerArgumentType.integer(1)).executes(ctx -> {
                         minPrice = IntegerArgumentType.getInteger(ctx, "cena");
-                        ctx.getSource().sendFeedback(Text.literal("§aCena minimalna: " + minPrice));
-                        return 1;
-                    })))
-                .then(literal("komenda")
-                    .then(argument("nazwa", StringArgumentType.word()).executes(ctx -> {
-                        marketCommand = StringArgumentType.getString(ctx, "nazwa");
-                        ctx.getSource().sendFeedback(Text.literal("Rynek otwieram przez /" + marketCommand));
+                        ctx.getSource().sendFeedback(say("§aCena minimalna: " + minPrice));
                         return 1;
                     })))
                 .then(literal("stop").executes(ctx -> {
                     active = false;
                     scanMinutes = 0;
                     step = 0;
-                    ctx.getSource().sendFeedback(Text.literal("AutoWystaw: wyłączony"));
+                    ctx.getSource().sendFeedback(say("wyłączony"));
                     return 1;
                 }))
                 .then(argument("sekundy", IntegerArgumentType.integer(30, 86400))
@@ -121,8 +121,8 @@ public class AutoWystaw implements ClientModInitializer {
                             start(IntegerArgumentType.getInteger(ctx, "sekundy"),
                                   IntegerArgumentType.getInteger(ctx, "liczba"),
                                   IntegerArgumentType.getInteger(ctx, "cena"));
-                            ctx.getSource().sendFeedback(Text.literal(
-                                "AutoWystaw: włączony. Trzymaj przedmiot w ręce."));
+                            ctx.getSource().sendFeedback(say(
+                                "§awłączony. Trzymaj przedmiot w ręce."));
                             return 1;
                         }))))));
 
@@ -138,17 +138,33 @@ public class AutoWystaw implements ClientModInitializer {
         return "Co " + seconds + " s, liczba " + amount + ", cena " + price + ", minimum " + minPrice;
     }
 
+    private static final Formatting[] COLORS = {
+        Formatting.RED, Formatting.GOLD, Formatting.YELLOW, Formatting.GREEN,
+        Formatting.AQUA, Formatting.BLUE, Formatting.LIGHT_PURPLE
+    };
+    private final Random random = new Random();
+
+    // Wspólny wygląd wiadomości moda
+    private static Text say(String text) {
+        return Text.literal("§6§l[AutoWystaw] §r" + text);
+    }
+
+    // Pogrubiona linijka w losowym kolorze
+    private void line(FabricClientCommandSource source, String text) {
+        source.sendFeedback(Text.literal(text)
+            .formatted(COLORS[random.nextInt(COLORS.length)], Formatting.BOLD));
+    }
+
     private int help(FabricClientCommandSource source) {
-        source.sendFeedback(Text.literal("§a--- AutoWystaw ---"));
-        source.sendFeedback(Text.literal("/autowystaw gui - okienko ustawień"));
-        source.sendFeedback(Text.literal("/autowystaw start - włącz z ostatnimi ustawieniami"));
-        source.sendFeedback(Text.literal("/autowystaw stop - wyłącz"));
-        source.sendFeedback(Text.literal("/autowystaw status - pokaż ustawienia"));
-        source.sendFeedback(Text.literal("/autowystaw skan <minuty> - zdejmuj stare oferty"));
-        source.sendFeedback(Text.literal("/autowystaw skan stop - wyłącz skan"));
-        source.sendFeedback(Text.literal("/autowystaw min <cena> - cena minimalna przy skanie"));
-        source.sendFeedback(Text.literal("/autowystaw komenda <nazwa> - komenda rynku bez /"));
-        source.sendFeedback(Text.literal("/autowystaw <sekundy> <liczba> <cena>"));
+        line(source, "--- AutoWystaw ---");
+        line(source, "/autowystaw gui - okienko ustawień");
+        line(source, "/autowystaw start - włącz z ostatnimi ustawieniami");
+        line(source, "/autowystaw stop - wyłącz");
+        line(source, "/autowystaw status - pokaż ustawienia");
+        line(source, "/autowystaw skan <minuty> - zdejmuj stare oferty");
+        line(source, "/autowystaw skan stop - wyłącz skan");
+        line(source, "/autowystaw min <cena> - cena minimalna przy skanie");
+        line(source, "/autowystaw <sekundy> <liczba> <cena>");
         return 1;
     }
 
@@ -156,7 +172,7 @@ public class AutoWystaw implements ClientModInitializer {
         seconds = s;
         amount = a;
         price = p;
-        timer = s * 20;
+        timer = 60;   // pierwsze wystawienie po 3 sekundach
         active = true;
     }
 
@@ -172,24 +188,36 @@ public class AutoWystaw implements ClientModInitializer {
             checkPrice(client);
             return;
         }
-        if (step != 0 || !active || --timer > 0) return;
+        if (step != 0 || !active) return;
+        if (--timer > 0) {
+            if (timer % 20 == 0) {
+                client.player.sendMessage(say("za " + timer / 20 + " s"), true);
+            }
+            return;
+        }
         timer = seconds * 20;
         if (client.player.getMainHandStack().isEmpty()) {
             active = false;
-            client.player.sendMessage(Text.literal("AutoWystaw: pusta ręka, wyłączam"), false);
+            client.player.sendMessage(say("pusta ręka, wyłączam"), false);
             return;
         }
         if (!priceScan) {
+            client.player.sendMessage(say("§7Wysyłam /wystaw " + amount + " " + price), false);
             client.player.networkHandler.sendChatCommand("wystaw " + amount + " " + price);
+            listedCount++;
+            listedValue += price;
             return;
         }
         if (client.currentScreen != null) {   // poczekaj, aż zamkniesz menu
             timer = 100;
+            client.player.sendMessage(say("§eZamknij menu, żebym mógł sprawdzić rynek"), false);
             return;
         }
         scanned = client.player.getMainHandStack().getItem();
+        String query = search.isEmpty() ? Registries.ITEM.getId(scanned).getPath() : search;
+        client.player.sendMessage(say("§7Sprawdzam /" + marketCommand + " " + query), false);
         client.player.networkHandler.sendChatCommand(
-            marketCommand + " " + Registries.ITEM.getId(scanned).getPath());
+            marketCommand + " " + query);
         priceStep = 1;
         priceWait = 30;
         priceTimeout = 300;
@@ -213,7 +241,7 @@ public class AutoWystaw implements ClientModInitializer {
         }
         if (--timeout <= 0) {
             step = 0;
-            client.player.sendMessage(Text.literal("§cSkan: nie znalazłem menu rynku"), false);
+            client.player.sendMessage(say("§cSkan: nie znalazłem menu rynku"), false);
             return;
         }
         if (--stepWait > 0) return;
@@ -232,7 +260,7 @@ public class AutoWystaw implements ClientModInitializer {
             }
             if (step == 2 && text.contains("To jest twój produkt") && age(text) >= scanMinutes * 60) {
                 click(client, screen, slot, SlotActionType.QUICK_MOVE); // SHIFT + lewy
-                client.player.sendMessage(Text.literal("§eZdejmuję niesprzedaną ofertę"), false);
+                client.player.sendMessage(say("§eZdejmuję niesprzedaną ofertę"), false);
                 timeout = 200;
                 stepWait = 30;
                 return;
@@ -289,13 +317,15 @@ public class AutoWystaw implements ClientModInitializer {
         if (lowest != Double.MAX_VALUE) {
             sell = Math.max(minPrice, (long) Math.floor(lowest * amount) - 1);
         }
-        client.player.sendMessage(Text.literal("§aWystawiam za " + sell), false);
+        client.player.sendMessage(say("§aWystawiam za " + sell), false);
         client.player.networkHandler.sendChatCommand("wystaw " + amount + " " + sell);
+        listedCount++;
+        listedValue += sell;
     }
 
     private void abortPrice(MinecraftClient client, String reason) {
         priceStep = 0;
-        client.player.sendMessage(Text.literal("§cNie wystawiam: " + reason), false);
+        client.player.sendMessage(say("§cNie wystawiam: " + reason), false);
     }
 
     // Wybrana opcja sortowania jest żółta i podkreślona
@@ -353,29 +383,38 @@ public class AutoWystaw implements ClientModInitializer {
     }
 
     private class Gui extends Screen {
-        private TextFieldWidget secondsField, amountField, priceField, minField, minutesField, commandField;
+        private TextFieldWidget secondsField, amountField, priceField, minField, minutesField, searchField;
         private String error = "";
         private int x, y;
 
         Gui() {
-            super(Text.literal("Auto Wystaw"));
+            super(Text.literal("AUTO WYSTAW"));
         }
 
         @Override
         protected void init() {
             x = width / 2 - 170;
-            y = height / 2 - 101;
+            y = height / 2 - 112;
+            addDrawableChild(ButtonWidget.builder(Text.literal(statsTab ? "Ustawienia" : "Statystyki"), b -> {
+                if (statsTab || save()) {
+                    statsTab = !statsTab;
+                    clearAndInit();
+                }
+            }).dimensions(x + 260, y + 3, 76, 18).build());
+            if (statsTab) {
+                button("Zamknij", 4, () -> close());
+                return;
+            }
             secondsField = field(x + 90, y + 25, String.valueOf(seconds));
             amountField = field(x + 90, y + 47, String.valueOf(amount));
             priceField = field(x + 90, y + 69, String.valueOf(price));
             minField = field(x + 90, y + 91, String.valueOf(minPrice));
             minutesField = field(x + 265, y + 69, String.valueOf(scanMinutes > 0 ? scanMinutes : lastMinutes));
 
-            commandField = new TextFieldWidget(textRenderer, x + 265, y + 91, 65, 18, Text.empty());
-            commandField.setMaxLength(20);
-            commandField.setTextPredicate(t -> t.matches("[a-zA-Z0-9_]*"));
-            commandField.setText(marketCommand);
-            addDrawableChild(commandField);
+            searchField = new TextFieldWidget(textRenderer, x + 50, y + 113, 280, 18, Text.empty());
+            searchField.setMaxLength(40);
+            searchField.setText(search);
+            addDrawableChild(searchField);
 
             addDrawableChild(ButtonWidget.builder(priceLabel(), b -> {
                 priceScan = !priceScan;
@@ -396,7 +435,7 @@ public class AutoWystaw implements ClientModInitializer {
             addDrawableChild(ButtonWidget.builder(themeLabel(), b -> {
                 theme = (theme + 1) % THEMES.length;
                 b.setMessage(themeLabel());
-            }).dimensions(x + 90, y + 176, 160, 20).build());
+            }).dimensions(x + 90, y + 198, 160, 20).build());
 
             button("§aStart", 0, () -> {
                 if (save()) {
@@ -420,7 +459,7 @@ public class AutoWystaw implements ClientModInitializer {
 
         private void button(String name, int column, Runnable action) {
             addDrawableChild(ButtonWidget.builder(Text.literal(name), b -> action.run())
-                .dimensions(x + 7 + column * 66, y + 150, 62, 20).build());
+                .dimensions(x + 7 + column * 66, y + 172, 62, 20).build());
         }
 
         // Sprawdza pola i zapisuje ustawienia
@@ -433,7 +472,6 @@ public class AutoWystaw implements ClientModInitializer {
             if (s < 30 || s > 86400) error = "Czas: od 30 do 86400 sekund";
             else if (a < 1 || p < 1 || m < 1) error = "Liczba i ceny muszą być większe od 0";
             else if (min < 1 || min > 1400) error = "Minuty: od 1 do 1400";
-            else if (commandField.getText().isEmpty()) error = "Wpisz komendę rynku";
             else {
                 if (s != seconds && active) timer = s * 20;
                 seconds = s;
@@ -445,7 +483,7 @@ public class AutoWystaw implements ClientModInitializer {
                     scanMinutes = min;
                     scanTimer = min * 1200;
                 }
-                marketCommand = commandField.getText();
+                search = searchField.getText().trim();
                 error = "";
                 return true;
             }
@@ -481,28 +519,37 @@ public class AutoWystaw implements ClientModInitializer {
         public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
             super.renderBackground(context, mouseX, mouseY, delta);
             int[] c = THEMES[theme];
-            context.fill(x, y, x + 340, y + 202, c[0]);
-            context.drawBorder(x, y, 340, 202, c[1]);
+            context.fill(x, y, x + 340, y + 224, c[0]);
+            context.drawBorder(x, y, 340, 224, c[1]);
             center(context, title.getString(), y + 8, c[1]);
-            label(context, "Co ile sekund:", x + 8, y + 30);
+            if (statsTab) {
+                label(context, "Wysłane wystawienia: " + listedCount, x + 20, y + 45);
+                label(context, "Suma wystawionych cen: $" + listedValue, x + 20, y + 65);
+                label(context, "Sprzedane: jeszcze nie liczę", x + 20, y + 95);
+                label(context, "Zarobek: jeszcze nie liczę", x + 20, y + 115);
+                return;
+            }
+            label(context, "Sekundy:", x + 8, y + 30);
             label(context, "Liczba:", x + 8, y + 52);
             label(context, "Cena:", x + 8, y + 74);
             label(context, "Cena min.:", x + 8, y + 96);
-            label(context, "Co ile minut:", x + 175, y + 74);
-            label(context, "Komenda: /", x + 175, y + 96);
+            label(context, "Minuty:", x + 175, y + 74);
             center(context, active ? "Wystawianie WŁĄCZONE" : "Wystawianie WYŁĄCZONE",
-                y + 118, active ? c[3] : c[4]);
-            center(context, error, y + 134, c[4]);
+                y + 140, active ? c[3] : c[4]);
+            center(context, error, y + 156, c[4]);
+            label(context, "/rynek", x + 8, y + 118);
         }
 
-        // Bez cienia, żeby tekst był czytelny też w jasnym motywie
+        // Pogrubiony tekst bez cienia, czytelny w każdym motywie
         private void center(DrawContext context, String text, int ly, int color) {
-            context.drawText(textRenderer, text,
-                width / 2 - textRenderer.getWidth(text) / 2, ly, color, false);
+            Text bold = Text.literal(text).formatted(Formatting.BOLD);
+            context.drawText(textRenderer, bold,
+                width / 2 - textRenderer.getWidth(bold) / 2, ly, color, false);
         }
 
         private void label(DrawContext context, String text, int lx, int ly) {
-            context.drawText(textRenderer, text, lx, ly, THEMES[theme][2], false);
+            context.drawText(textRenderer, Text.literal(text).formatted(Formatting.BOLD),
+                lx, ly, THEMES[theme][1], false);
         }
 
         @Override
