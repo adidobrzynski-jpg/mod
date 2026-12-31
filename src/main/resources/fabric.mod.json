@@ -1,11 +1,12 @@
 {
   "schemaVersion": 1,
-  "id": "autowystaw",
+  "id": "multimods",
   "version": "1.0.0",
-  "name": "Auto Wystaw",
-  "description": "Co ustawiony czas wysyła komendę /wystaw.",
+  "name": "MultiMods",
+  "description": "20 przydatnych funkcji w jednym menu.",
   "environment": "client",
-  "entrypoints": { "client": ["pl.autowystaw.AutoWystaw"] },
+  "entrypoints": { "client": ["pl.autowystaw.MultiMods"] },
+  "mixins": ["multimods.mixins.json"],
   "depends": {
     "fabricloader": ">=0.16.0",
     "minecraft": "1.21.4",

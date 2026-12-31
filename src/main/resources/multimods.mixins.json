@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "pl.autowystaw.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["ZoomMixin", "CameraMixin", "EntityMixin", "MouseMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
